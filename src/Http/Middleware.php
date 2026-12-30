@@ -15,6 +15,28 @@ abstract class Middleware {
 	public $methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 	/**
+	 * Run afterExecute when the request throws an exception.
+	 *
+	 * @var bool
+	 */
+	protected $afterErrors = false;
+
+	/**
+	 * Override afterErrors for fatal errors, or inherit it when null.
+	 *
+	 * @var bool|null
+	 */
+	protected $afterFatalErrors = null;
+
+	/**
+	 * @param bool $fatal
+	 * @return bool
+	 */
+	public function shouldRunAfterError($fatal = false) {
+		return $fatal && !is_null($this->afterFatalErrors) ? $this->afterFatalErrors : $this->afterErrors;
+	}
+
+	/**
 	 * Invoked before the controller for the current request is executed.
 	 *
 	 * @param Request $request
@@ -26,7 +48,7 @@ abstract class Middleware {
 	}
 
 	/**
-	 * Invoked after the controller for the current request has finished executing successfully.
+	 * Invoked after a successful controller, and optionally on failure.
 	 *
 	 * @param Request $request
 	 * @param Response $response
