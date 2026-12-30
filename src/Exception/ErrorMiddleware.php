@@ -77,6 +77,11 @@ class ErrorMiddleware {
 	 * @return void
 	 */
 	public static function execute(HorizonError $error) {
+		// Terminating runtime and shutdown errors may never unwind the HTTP stack.
+		if (static::canTerminate($error) && Application::environment() === 'web') {
+			Application::kernel()->http()->runMiddlewareAfterError(true);
+		}
+
 		$errorHandler = static::getErrorHandler();
 
 		// Report the error
