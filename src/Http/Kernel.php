@@ -5,6 +5,7 @@ namespace Horizon\Http;
 use Exception;
 
 use Horizon\Exception\ErrorMiddleware;
+use Horizon\Exception\HorizonError;
 use Horizon\Exception\HorizonException;
 use Horizon\Http\Exception\HttpResponseException;
 use Horizon\Routing\Route;
@@ -50,6 +51,13 @@ class Kernel {
 	private $route;
 
 	/**
+	 * Opted-in middleware that started but have not yet run their after hook.
+	 *
+	 * @var Middleware[]
+	 */
+	private $pendingMiddleware = [];
+
+	/**
 	 * Boots the HTTP kernel.
 	 */
 	public function boot() {
@@ -92,7 +100,15 @@ class Kernel {
 				$this->executeMiddleware($route, 'after');
 			}
 			catch (Exception $e) {
+				$this->runMiddlewareAfterError(false);
 				$this->handleException($e, $route);
+			}
+			catch (\Throwable $e) {
+				$this->runMiddlewareAfterError(true);
+				throw $e;
+			}
+			finally {
+				$this->pendingMiddleware = [];
 			}
 		}
 
@@ -283,6 +299,52 @@ class Kernel {
 	}
 
 	/**
+	 * Run pending after hooks before an error handler can terminate the request.
+	 *
+	 * @internal
+	 * @param bool $fatal
+	 */
+	public function runMiddlewareAfterError($fatal) {
+		// Drain first so a failing hook cannot cause the same middleware to run twice.
+		$pending = $this->pendingMiddleware;
+		$this->pendingMiddleware = [];
+
+		foreach ($pending as $instance) {
+			if ($this->response->isHalted()) {
+				break;
+			}
+
+			try {
+				if ($instance->shouldRunAfterError($fatal)) {
+					$hook = new BoundCallable([$instance, 'afterExecute'], Application::container());
+					$this->invokeMiddleware($hook, $this->route);
+				}
+			}
+			catch (Exception $e) {
+				$this->reportMiddlewareError($e);
+			}
+			catch (\Throwable $e) {
+				$this->reportMiddlewareError($e);
+			}
+		}
+	}
+
+	/**
+	 * Keep the original failure even if reporting a secondary error fails.
+	 */
+	private function reportMiddlewareError($error) {
+		try {
+			ErrorMiddleware::executeSilently(HorizonError::fromException($error, false));
+		}
+		catch (Exception $e) {
+			Profiler::record('Failed to report middleware error', get_class($e));
+		}
+		catch (\Throwable $e) {
+			Profiler::record('Failed to report middleware error', get_class($e));
+		}
+	}
+
+	/**
 	 * Executes middleware.
 	 *
 	 * @param Route $route
@@ -299,6 +361,10 @@ class Kernel {
 		}
 
 		foreach ($middlewares as $middleware) {
+			if ($method === 'after') {
+				unset($this->pendingMiddleware[$middleware]);
+			}
+
 			$start = microtime(true);
 			$action = Str::parseCallback($middleware, $method . 'Execute');
 			$className = head($action);
@@ -312,24 +378,11 @@ class Kernel {
 				// Is this a valid middleware?
 				if ($instance instanceof Middleware) {
 					if (in_array($requestMethod, $instance->methods)) {
-						// Add basic objects for dependency resolution
-						$callable->with($route);
-						$callable->with($this->request);
-						$callable->with($this->response);
-
-						// Add attribute objects
-						if (!is_null($this->request)) {
-							foreach ($this->request->attributes->all() as $name => $value) {
-								if (is_object($value)) {
-									$callable->with($value);
-								}
-
-								$callable->where($name, $value);
-							}
+						if ($method === 'before' && ($instance->shouldRunAfterError() || $instance->shouldRunAfterError(true))) {
+							$this->pendingMiddleware[$middleware] = $instance;
 						}
 
-						// Run the middleware
-						$callable->execute();
+						$this->invokeMiddleware($callable, $route);
 					}
 				}
 			}
@@ -343,6 +396,29 @@ class Kernel {
 				break;
 			}
 		}
+	}
+
+	/**
+	 * Bind the current request attributes, including changes made by the controller.
+	 */
+	private function invokeMiddleware(BoundCallable $callable, Route $route) {
+		// Add basic objects for dependency resolution
+		$callable->with($route);
+		$callable->with($this->request);
+		$callable->with($this->response);
+
+		// Add attribute objects
+		if (!is_null($this->request)) {
+			foreach ($this->request->attributes->all() as $name => $value) {
+				if (is_object($value)) {
+					$callable->with($value);
+				}
+
+				$callable->where($name, $value);
+			}
+		}
+
+		$callable->execute();
 	}
 
 	/**
