@@ -140,6 +140,31 @@ redirect('/account/login?redirect=' . $uri, 302, false);
 		}
 	```
 
+### Running after a failure
+
+By default, `afterExecute` runs only on the normal path. To run it when a controller or middleware throws an
+exception, including an HTTP exception, set `$afterErrors` in your middleware.
+
+```php
+class TimingMiddleware extends Middleware {
+
+    protected $afterErrors = true;
+    protected $afterFatalErrors = false;
+
+    public function afterExecute(Request $request, Response $response) {
+        // Record timing even if the controller threw an exception.
+    }
+}
+```
+
+`$afterFatalErrors` controls engine errors and terminating errors handled by Horizon. Its default, `null`, follows
+`$afterErrors`. Set it to `true` or `false` to choose independently. A fatal error can only run hooks if PHP can
+still execute the error handler.
+
+On failure, only matching middleware that started and have not run their after hook are eligible. Hooks run in
+registration order before the exception handler, using the current request attributes. An explicit `halt()`
+still stops further hooks. Returning a response with an error status alone does not throw an exception.
+
 ### Halting
 
 A middleware can prevent the page from executing any further by "halting" it. This is done by calling the `halt` method
